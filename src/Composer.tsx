@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Check, ChevronDown, ImagePlus, Paperclip, Plus, Settings as SettingsIcon, Square, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowUp, BookOpen, Check, ChevronDown, ClipboardPaste, Copy, Eraser, ImagePlus, Paperclip, Plus, Scissors, Settings as SettingsIcon, Square, TextSelect, X } from 'lucide-react';
 import { useAttachmentPayload } from './attachment_cache';
 import { defaultModelEffort, EFFORT_OFF, estimateTokens, outputBudget, SEARCH_MODE_LABELS, WEB_FETCH_LABELS, WHALELADY_SYSTEM_PROMPT } from './domain';
 import ModelPicker from './ModelPicker';
@@ -30,8 +31,9 @@ export default function Composer({ branch, model, models, connections, busy, pen
 }) {
   const composerDrag = useRef<{ y: number; height: number } | null>(null);
   const composing = useRef(false);
-  const fileRef = useRef<HTMLInputElement>(null), optionsPopoverRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null), optionsPopoverRef = useRef<HTMLDivElement>(null), inputMenuRef = useRef<HTMLDivElement>(null);
   const [options, setOptions] = useState(false);
+  const [inputMenu, setInputMenu] = useState<{ x: number; y: number } | null>(null);
   // 输入内容由本地状态驱动：App 不再为每次按键克隆整份状态并重渲染，所以 value 不能直接绑
   // branch.draft（它在保存前是滞后的）。branch.draft 变化时同步过来——发消息后清空、切换分支、
   // 程序化填充（点建议、加附件）都靠这一步。
@@ -89,7 +91,51 @@ export default function Composer({ branch, model, models, connections, busy, pen
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [options]);
-          return <div className="composer-area">
+  // 输入框右键菜单：原生菜单与应用风格不一致，把编辑动作和常用应用动作收在同一套菜单里。
+  const hasSelection = !!(textareaRef.current && textareaRef.current.selectionEnd > textareaRef.current.selectionStart);
+  const closeInputMenu = () => setInputMenu(null);
+  const insertDraft = (value: string, caret: number) => {
+    setText(value); onDraftChange(value);
+    requestAnimationFrame(() => { const el = textareaRef.current; el?.focus(); el?.setSelectionRange(caret, caret); });
+  };
+  const cutSelection = () => {
+    const el = textareaRef.current; if (!el || el.selectionEnd <= el.selectionStart) return;
+    const start = el.selectionStart, end = el.selectionEnd;
+    navigator.clipboard.writeText(text.slice(start, end))
+      .then(() => insertDraft(text.slice(0, start) + text.slice(end), start))
+      .catch(e => onNotice(String(e)));
+    closeInputMenu();
+  };
+  const copyDraft = () => {
+    const el = textareaRef.current;
+    const selected = el && el.selectionEnd > el.selectionStart ? text.slice(el.selectionStart, el.selectionEnd) : text;
+    navigator.clipboard.writeText(selected).catch(e => onNotice(String(e)));
+    closeInputMenu();
+  };
+  const pasteDraft = () => {
+    navigator.clipboard.readText().then(value => {
+      const el = textareaRef.current, start = el?.selectionStart ?? text.length, end = el?.selectionEnd ?? text.length;
+      insertDraft(text.slice(0, start) + value + text.slice(end), start + value.length);
+    }).catch(e => onNotice(String(e)));
+    closeInputMenu();
+  };
+  const selectAll = () => {
+    closeInputMenu();
+    requestAnimationFrame(() => { const el = textareaRef.current; el?.focus(); el?.select(); });
+  };
+  useEffect(() => {
+    if (!inputMenu) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !inputMenuRef.current?.contains(target)) setInputMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setInputMenu(null); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+  }, [inputMenu]);
+  return <>
+    <div className="composer-area">
           {branch ? <>
             <div className="composer">
               <div className="composer-resize" role="separator" aria-label="调整输入框高度" aria-orientation="horizontal" aria-valuemin={47} aria-valuemax={Math.max(47, Math.min(420, window.innerHeight * 0.45))} aria-valuenow={height} tabIndex={0} title="上下拖动调整输入框高度，也可使用方向键" onPointerDown={e => { if (e.button !== 0) return; e.preventDefault(); e.currentTarget.focus(); composerDrag.current = { y: e.clientY, height: textareaRef.current?.getBoundingClientRect().height || height }; e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={e => { const drag = composerDrag.current; if (drag) onHeightChange(drag.height + drag.y - e.clientY); }} onPointerUp={e => { composerDrag.current = null; if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }} onPointerCancel={() => { composerDrag.current = null; }} onLostPointerCapture={() => { composerDrag.current = null; }} onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); onHeightChange((textareaRef.current?.getBoundingClientRect().height || height) + (e.key === 'ArrowUp' ? 24 : -24)); } else if (e.key === 'Home') { e.preventDefault(); onHeightChange(47); } else if (e.key === 'End') { e.preventDefault(); onHeightChange(420); } }}>
@@ -107,7 +153,8 @@ export default function Composer({ branch, model, models, connections, busy, pen
                   </button>
                 </div>)}
               </div>
-              <textarea aria-label="消息输入" style={{ height: height }} ref={textareaRef} rows={2} placeholder={model ? '发送消息（Ctrl+I 聚焦，Shift+回车换行），或从回答中开启一个新分支…' : '先在设置中连接模型（Ctrl+I 聚焦输入，Shift+回车换行）…'} value={text} onChange={e => { setText(e.target.value); onDraftChange(e.target.value); }} onCompositionStart={() => composing.current = true} onCompositionEnd={() => composing.current = false} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !composing.current) { e.preventDefault(); onSend(); } }} onPaste={e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); onAttach(files); } }}/>
+              <textarea aria-label="消息输入" style={{ height: height }} ref={textareaRef} rows={2} placeholder={model ? '发送消息（Ctrl+I 聚焦，Shift+回车换行），或从回答中开启一个新分支…' : '先在设置中连接模型（Ctrl+I 聚焦输入，Shift+回车换行）…'} value={text} onChange={e => { setText(e.target.value); onDraftChange(e.target.value); }} onCompositionStart={() => composing.current = true} onCompositionEnd={() => composing.current = false} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !composing.current) { e.preventDefault(); onSend(); } }} onPaste={e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); onAttach(files); } }}
+                onContextMenu={event => { event.preventDefault(); setOptions(false); setInputMenu({ x: event.clientX, y: event.clientY }); }}/>
               <div className="composer-bottom">
                 <button className="icon-button" type="button" aria-label="添加图片或附件" title="添加图片或附件" onClick={() => fileRef.current?.click()}>
                   <ImagePlus size={20}/>
@@ -225,4 +272,17 @@ export default function Composer({ branch, model, models, connections, busy, pen
               <Plus size={16}/>新建对话</button>
           </div>}
         </div>
-        }
+        {inputMenu && createPortal(<div ref={inputMenuRef} className="popover conversation-popover composer-context-menu" role="menu"
+          style={{ position: 'fixed', top: Math.min(inputMenu.y, Math.max(8, window.innerHeight - 310)), left: Math.min(inputMenu.x, Math.max(8, window.innerWidth - 230)) }}>
+          <button role="menuitem" disabled={!hasSelection} onClick={cutSelection}><Scissors size={14}/>剪切</button>
+          <button role="menuitem" disabled={!text} title="有选区时复制选区，否则复制整段草稿" onClick={copyDraft}><Copy size={14}/>复制</button>
+          <button role="menuitem" onClick={pasteDraft}><ClipboardPaste size={14}/>粘贴</button>
+          <button role="menuitem" disabled={!text} onClick={selectAll}><TextSelect size={14}/>全选</button>
+          <div className="menu-separator"/>
+          <button role="menuitem" disabled={!text && !draftAttachments.length} onClick={() => { closeInputMenu(); insertDraft('', 0); }}><Eraser size={14}/>清空草稿</button>
+          <button role="menuitem" onClick={() => { closeInputMenu(); fileRef.current?.click(); }}><ImagePlus size={14}/>添加图片或附件</button>
+          <button role="menuitem" disabled={busy || pending || !model || (!text.trim() && !draftAttachments.length)} onClick={() => { closeInputMenu(); onSend(); }}><ArrowUp size={14}/>发送</button>
+          <button role="menuitem" onClick={() => { closeInputMenu(); setOptions(true); }}><SettingsIcon size={14}/>会话选项</button>
+        </div>, document.body)}
+      </>;
+}

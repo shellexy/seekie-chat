@@ -1841,8 +1841,45 @@ try {
   // 复原状态，收尾断言仍看到原来的会话。
   await page.evaluate(async text => { await window.seekie.save(JSON.parse(text)); window.dispatchEvent(new Event('seekie-reload')); }, groupingSnapshot);
   await waitFor(page, async count => (await window.seekie.load()).conversations.length === count, groupingOriginalCount);
+  console.log('stage: composer context menu');
+  // 输入框右键：编辑动作与应用动作共用一套菜单，且要替换浏览器原生菜单。
+  const composerMenuInput = page.getByRole('textbox', { name: '消息输入' });
+  await composerMenuInput.waitFor();
+  await composerMenuInput.fill('右键菜单检查');
+  await composerMenuInput.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').waitFor();
+  assert.deepEqual(await page.locator('.composer-context-menu').getByRole('menuitem').allInnerTexts(),
+    ['剪切', '复制', '粘贴', '全选', '清空草稿', '添加图片或附件', '发送', '会话选项'], '右键菜单项应完整');
+  await page.screenshot({ path: join(directory, 'composer-context-menu.png') });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '复制' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '右键菜单检查', '复制应写入剪贴板');
+  assert.equal(await page.locator('.composer-context-menu').count(), 0, '点完菜单项应收起菜单');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '全选' }).click();
+  assert.deepEqual(await composerMenuInput.evaluate(el => [el.selectionStart, el.selectionEnd, el.value.length]), [0, 6, 6], '全选应覆盖整段草稿');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '剪切' }).click();
+  await waitFor(page, () => document.querySelector('textarea[aria-label="消息输入"]').value === '');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '右键菜单检查', '剪切应把选中内容放进剪贴板');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '粘贴' }).click();
+  await waitFor(page, () => document.querySelector('textarea[aria-label="消息输入"]').value === '右键菜单检查');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.composer-context-menu').waitFor({ state: 'hidden' });
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '清空草稿' }).click();
+  await waitFor(page, () => document.querySelector('textarea[aria-label="消息输入"]').value === '');
+  await composerMenuInput.click({ button: 'right' });
+  await page.locator('.composer-context-menu').getByRole('menuitem', { name: '会话选项' }).click();
+  await page.locator('.config-popover').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.config-popover').waitFor({ state: 'hidden' });
   console.log('stage: validation complete');
-  console.log(`PASS: Electron desktop, 4 protocols including native Gemini, prompt preset library, auto title, branch isolation and failed-version switching, regeneration, manual edits, compression, aligned compact title rows, inline connection and role fields, image rotate/flip/copy/save/zoom/pan, Markdown outline and fitted video preview, ordered body/thinking/tool events, last-body copy/edit, tall answer editor, conversation search and Ctrl+F/Ctrl+I, time-grouped sidebar with sticky headers, icon-state networking toggle, tool-adjusted generation speed, resizable composer, bottom toolbar, reasoning levels and auto-collapse, default search, local credentials, answer dates, hover/click usage metrics, restart recovery, window layout restore (size, maximized, outline) and sidebar multi select with batch archive/delete, select all, blank-area context menu and undoable delete. Screenshot: ${join(directory,'desktop.png')}`);
+  console.log(`PASS: Electron desktop, 4 protocols including native Gemini, prompt preset library, auto title, branch isolation and failed-version switching, regeneration, manual edits, compression, aligned compact title rows, inline connection and role fields, image rotate/flip/copy/save/zoom/pan, Markdown outline and fitted video preview, ordered body/thinking/tool events, last-body copy/edit, tall answer editor, conversation search and Ctrl+F/Ctrl+I, time-grouped sidebar with sticky headers, composer right-click menu with editing actions, icon-state networking toggle, tool-adjusted generation speed, resizable composer, bottom toolbar, reasoning levels and auto-collapse, default search, local credentials, answer dates, hover/click usage metrics, restart recovery, window layout restore (size, maximized, outline) and sidebar multi select with batch archive/delete, select all, blank-area context menu and undoable delete. Screenshot: ${join(directory,'desktop.png')}`);
 } finally {
   if (desktop) { await desktop.evaluate(({ app }) => app.exit(0)).catch(() => {}); await desktop.close().catch(() => {}); } server.close(); if (vite) await vite.close();
   // Keep the temporary fixture and screenshot for inspection, never mix with user data.

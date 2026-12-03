@@ -1579,6 +1579,9 @@ summary {
 .message-context-menu {
   min-width: 230px;
 }
+.composer-context-menu {
+  min-width: 210px;
+}
 .menu-separator {
   height: 1px;
   margin: 4px 6px;
